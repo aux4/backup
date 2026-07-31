@@ -1,0 +1,873 @@
+{
+  "scope": "aux4",
+  "name": "backup",
+  "version": "0.1.0",
+  "description": "Backup orchestrator that glues providers, jobs and a catalog together",
+  "license": "Apache-2.0",
+  "tags": [
+    "aux4",
+    "backup",
+    "restore",
+    "orchestrator"
+  ],
+  "dependencies": [
+    "aux4/repository",
+    "aux4/jobs",
+    "aux4/cron",
+    "aux4/render",
+    "aux4/config"
+  ],
+  "profiles": [
+    {
+      "name": "main",
+      "commands": [
+        {
+          "name": "backup",
+          "execute": [
+            "profile:backup"
+          ],
+          "help": {
+            "text": "Backup orchestrator (register, run, list, restore, prune, schedule)"
+          }
+        }
+      ]
+    },
+    {
+      "name": "backup",
+      "commands": [
+        {
+          "name": "apply",
+          "execute": [
+            "set:desired=!aux4 config get --file value(policyFile) --name targets | jq -c '. // {}'",
+            "json:echo '${desired}' | jq -c '[keys[] as $k | {id: $k} + .[$k]]'",
+            "each:aux4 backup apply-one '${item.id}' --target '${item}' --policyFile '${policyFile}' --db '${db}' --jobsPath '${jobsPath}' --port '${port}'",
+            "set:desiredIds=!echo '${desired}' | jq -rc 'keys'",
+            "set:currentIds=!aux4 repository read --db '${db}' --repository backups --select id 2>/dev/null | jq -rc '[.[].id]' || echo '[]'",
+            "json:echo '${currentIds}' | jq -c --argjson des '${desiredIds}' '. - $des | map({id: .})'",
+            "each:aux4 backup deregister '${item.id}' --db '${db}' --port '${port}'"
+          ],
+          "help": {
+            "text": "Converge backup targets from a policy file: register what is defined, deregister what is not",
+            "variables": [
+              {
+                "name": "policyFile",
+                "text": "Path to the backup policy YAML file",
+                "arg": true
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              },
+              {
+                "name": "port",
+                "text": "Cron scheduler port",
+                "default": "8421"
+              }
+            ]
+          }
+        },
+        {
+          "name": "apply-one",
+          "private": true,
+          "execute": [
+            "set:target=json:${target}",
+            "set:command=${target.command}",
+            "set:config=${target.config}",
+            "set:dir=${target.dir}",
+            "set:retain=nvl(target.retain, '7')",
+            "set:schedule=${target.schedule}",
+            "set:at=${target.at}",
+            "set:configFilePath=!echo '${policyFile}' | xargs dirname",
+            "set:targetConfigFile=${target.configFile}",
+            "set:existing=!aux4 repository read --db '${db}' --repository backups --id '${name}' 2>/dev/null | jq -c '.[0] // {}'",
+            "set:changed=!echo '${existing}' | jq -r --arg cmd '${command}' --arg cfg '${config}' --arg dst 'path(dir)' --arg ret '${retain}' 'if .command==$cmd and .config==$cfg and .destination==$dst and (.retain|tostring)==$ret then \"no\" else \"yes\" end' 2>/dev/null || echo yes",
+            "when:${changed}==no:log:${name} (unchanged)",
+            "when:${changed}==no:exit:0:",
+            "nout:aux4 repository read --db '${db}' --repository backups --id '${name}' 2>/dev/null | jq -e '.[0]' >/dev/null 2>&1 && aux4 backup deregister '${name}' --db '${db}' --port '${port}' >/dev/null 2>&1 || true",
+            "aux4 backup register '${name}' --command '${command}' --config '${config}' param(targetConfigFile:configFile) --dir '${dir}' --retain '${retain}' param(schedule) param(at) --db '${db}' --jobsPath '${jobsPath}' --port '${port}'"
+          ],
+          "help": {
+            "text": "Apply a single target from a policy file (internal)",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name",
+                "arg": true
+              },
+              {
+                "name": "target",
+                "text": "Target JSON object"
+              },
+              {
+                "name": "policyFile",
+                "text": "Path to the policy file (used to resolve relative configFile paths)"
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              },
+              {
+                "name": "port",
+                "text": "Cron scheduler port",
+                "default": "8421"
+              }
+            ]
+          }
+        },
+        {
+          "name": "register",
+          "execute": [
+            "mkdir -p \"$(dirname '${db}')\"",
+            "set:createdAt=utc()",
+            "nout:jq -cn --arg command '${command}' --arg config '${config}' --arg configFile 'path(configFile)' --arg destination 'path(dir)' --arg retain '${retain}' --arg schedule '${schedule}' --arg at '${at}' --arg createdAt '${createdAt}' '{command:$$command,config:$$config,configFile:$$configFile,destination:$$destination,retain:($$retain|tonumber),schedule:$$schedule,at:$$at,createdAt:$$createdAt}' | aux4 repository write --db '${db}' --repository backups --id '${name}'",
+            "log:Registered backup target '${name}' -> ${dir}",
+            "when:${schedule}:aux4 backup schedule '${name}' --every '${schedule}' param(at) param(max) --db '${db}' --jobsPath '${jobsPath}' --port '${port}'"
+          ],
+          "help": {
+            "text": "Register a backup target in the catalog",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Unique name of the backup target",
+                "arg": true
+              },
+              {
+                "name": "command",
+                "text": "Provider command prefix exposing 'backup' and 'restore' subcommands (e.g. 'aux4 db mysql')"
+              },
+              {
+                "name": "config",
+                "text": "Provider config profile passed as --config",
+                "default": ""
+              },
+              {
+                "name": "configFile",
+                "text": "Provider config file passed as --configFile",
+                "default": ""
+              },
+              {
+                "name": "dir",
+                "text": "Local destination base directory for artifacts"
+              },
+              {
+                "name": "retain",
+                "text": "Number of successful artifacts to keep when pruning",
+                "default": "7"
+              },
+              {
+                "name": "schedule",
+                "text": "Optional cron schedule expression (e.g. '1 day', '15 min', 'monday'). When set, a cron task backup-<name> is created",
+                "default": ""
+              },
+              {
+                "name": "at",
+                "text": "Optional time of day (HH:MM) for the schedule",
+                "default": ""
+              },
+              {
+                "name": "max",
+                "text": "Optional max scheduled executions before the cron task auto-removes",
+                "default": ""
+              },
+              {
+                "name": "port",
+                "text": "Cron scheduler port",
+                "default": "8421"
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory (baked into the scheduled run command)",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "deregister",
+          "execute": [
+            "set:found=!aux4 repository read --db ${db} --repository backups --id '${name}' | jq -r '.[0].id // empty'",
+            "when:${found}==:exit:1:Error: no backup target '${name}' registered",
+            "aux4 cron remove --port '${port}' --name 'backup-${name}' >/dev/null 2>&1; true",
+            "nout:aux4 repository delete --db '${db}' --repository backups --id '${name}'",
+            "when:${purge}:json:aux4 repository find --db ${db} --repository runs --expr \"target = '${name}'\" --select id,path",
+            "when:${purge}:each:rm -f '${item.path}'; aux4 repository delete --db '${db}' --repository runs --id '${item.id}'; echo 'Purged run ${item.id}'",
+            "log:Deregistered backup target '${name}'"
+          ],
+          "help": {
+            "text": "Remove a backup target from the catalog and its cron schedule",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name",
+                "arg": true
+              },
+              {
+                "name": "purge",
+                "text": "Also delete this target's run records and their artifacts on disk",
+                "default": ""
+              },
+              {
+                "name": "port",
+                "text": "Cron scheduler port (for removing the schedule)",
+                "default": "8421"
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              }
+            ]
+          }
+        },
+        {
+          "name": "run",
+          "execute": [
+            "when:${name}==all:aux4 repository read --db '${db}' --repository backups --select id | jq -r '.[].id' | xargs -n1 -I{} aux4 backup run-one {} --db '${db}' --jobsPath '${jobsPath}' param(wait)",
+            "when:${name}!=all:aux4 backup run-one '${name}' --db '${db}' --jobsPath '${jobsPath}' param(wait)"
+          ],
+          "help": {
+            "text": "Run a backup for a target, or 'all' to run every registered target",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name, or 'all' to run every registered target",
+                "arg": true
+              },
+              {
+                "name": "wait",
+                "text": "Block until the run finishes and report its final status (default: async)",
+                "default": ""
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "run-one",
+          "private": true,
+          "execute": [
+            "mkdir -p \"$(dirname '${db}')\" '${jobsPath}'",
+            "set:target=!aux4 repository read --db ${db} --repository backups --id ${name} | jq -c '.[0]'",
+            "set:found=!echo '${target}' | jq -r 'if .==null then \"no\" else \"yes\" end'",
+            "when:${found}==no:exit:1:Error: no backup target '${name}' registered",
+            "set:target=json:${target}",
+            "set:command=${target.command}",
+            "set:config=${target.config}",
+            "set:configFile=${target.configFile}",
+            "set:destination=${target.destination}",
+            "set:timestamp=utc(YYYYMMDD[T]HHmmss[Z])",
+            "set:startedAt=utc()",
+            "set:runId=${name}-${timestamp}",
+            "set:path=${destination}/${runId}",
+            "mkdir -p \"${destination}\"",
+            "set:type=backup",
+            "set:status=running",
+            "nout:echo 'object(name:target, type, status, path, startedAt)' | aux4 repository write --db '${db}' --repository runs --id '${runId}'",
+            "nout:aux4 jobs run param(jobsPath:path) --command '${command} backup params(config, configFile) --path ${path}' --onComplete 'aux4 backup record ${runId} --rtarget ${name} --rtype backup --rstartedAt ${startedAt} --rpath ${path} --db ${db} --jobsPath ${jobsPath}'",
+            "log:Started backup run ${runId} (${path})",
+            "when:${wait}:for i in $(seq 1 3600); do S=$(aux4 repository read --db '${db}' --repository runs --id '${runId}' | jq -r '.[0].status'); [ \"$S\" != running ] && break; sleep 1; done; echo \"Run ${runId} finished: $S\""
+          ],
+          "help": {
+            "text": "Run a backup for a single target (internal)",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name",
+                "arg": true
+              },
+              {
+                "name": "wait",
+                "text": "Block until the run finishes and report its final status",
+                "default": ""
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "record",
+          "private": true,
+          "execute": [
+            "nout:MANIFEST=$(aux4 jobs output --id \"$AUX4_JOB_ID\" --path '${jobsPath}' 2>/dev/null | tail -n1); echo \"$MANIFEST\" | jq -e . >/dev/null 2>&1 || MANIFEST='{}'; echo \"$MANIFEST\" | jq -c --arg target '${rtarget}' --arg type '${rtype}' --arg startedAt '${rstartedAt}' --arg path '${rpath}' --arg jobId \"$AUX4_JOB_ID\" --arg exit \"$AUX4_JOB_EXIT_CODE\" '{target:$$target,type:$$type,path:(.path // $$path),startedAt:$$startedAt,finishedAt:(now|todate),status:(if $$exit==\"0\" then \"success\" else \"failed\" end),exitCode:($$exit|tonumber),jobId:$$jobId,bytes:(.bytes // null),checksum:(.checksum // null)}' | aux4 repository write --db '${db}' --repository runs --id '${runId}'"
+          ],
+          "help": {
+            "text": "Finalize a run record from a completed job (internal, onComplete hook)",
+            "variables": [
+              {
+                "name": "runId",
+                "text": "The run id to finalize",
+                "arg": true
+              },
+              {
+                "name": "rtarget",
+                "text": "Target name (from the enqueuing run)"
+              },
+              {
+                "name": "rtype",
+                "text": "Run type: backup or restore"
+              },
+              {
+                "name": "rstartedAt",
+                "text": "ISO start timestamp"
+              },
+              {
+                "name": "rpath",
+                "text": "Artifact path (fallback if the manifest has none)"
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "targets",
+          "execute": [
+            "aux4 repository read --db '${db}' --repository backups --sort 'createdAt desc' --select id,command,config,destination,retain,schedule 2>/dev/null || echo '[]'"
+          ],
+          "render": {
+            "tty": "aux4 render table --table 'id,command,config,destination,retain,schedule'"
+          },
+          "help": {
+            "text": "List registered backup targets (JSON; rendered as a table on a TTY)",
+            "variables": [
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              }
+            ]
+          }
+        },
+        {
+          "name": "list",
+          "execute": [
+            "set:targetCond=1=1",
+            "when:${target}:set:targetCond=target = '${target}'",
+            "set:statusCond=1=1",
+            "when:${status}:set:statusCond=status = '${status}'",
+            "aux4 repository find --db '${db}' --repository runs --expr \"${targetCond} and ${statusCond}\" --sort 'startedAt desc' param(limit) --select id,type,status,bytes,startedAt 2>/dev/null || echo '[]'"
+          ],
+          "render": {
+            "tty": "aux4 render table --table 'id,type,status,bytes,startedAt{format:datetime}'"
+          },
+          "help": {
+            "text": "List backup runs from the catalog, optionally filtered (JSON; rendered as a table on a TTY)",
+            "variables": [
+              {
+                "name": "target",
+                "text": "Only show runs for this target",
+                "default": ""
+              },
+              {
+                "name": "status",
+                "text": "Only show runs with this status (running, success, failed)",
+                "default": ""
+              },
+              {
+                "name": "limit",
+                "text": "Maximum number of runs to return (newest first)",
+                "default": ""
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              }
+            ]
+          }
+        },
+        {
+          "name": "verify",
+          "execute": [
+            "set:specificRun=!aux4 repository read --db ${db} --repository runs --id '${at}' 2>/dev/null | jq -r '.[0].id // empty'",
+            "set:latestRun=!aux4 repository find --db ${db} --repository runs --expr \"target = '${name}' and type = 'backup' and status = 'success'\" --sort 'startedAt desc' --limit 1 --select id 2>/dev/null | jq -r '.[0].id // empty'",
+            "set:runId=nvl(specificRun, latestRun)",
+            "when:${runId}==:exit:1:Error: no successful backup to verify for '${name}'",
+            "set:vpath=!aux4 repository read --db ${db} --repository runs --id '${runId}' | jq -r '.[0].path // empty'",
+            "set:vbytes=!aux4 repository read --db ${db} --repository runs --id '${runId}' | jq -r '.[0].bytes // empty'",
+            "test -f '${vpath}' || { echo \"MISSING ${runId}: ${vpath}\" >&2; exit 1; }",
+            "set:actual=!wc -c '${vpath}' | awk '{print $$1}'",
+            "when:${vbytes} && ${actual}!=${vbytes}:exit:1:SIZE MISMATCH ${runId}: recorded ${vbytes} bytes, found ${actual}",
+            "log:ok ${runId}: ${vpath} (${actual} bytes)"
+          ],
+          "help": {
+            "text": "Verify a target's latest successful backup (or a specific run) exists on disk with the recorded size",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name",
+                "arg": true
+              },
+              {
+                "name": "at",
+                "text": "Specific run id to verify (defaults to the latest successful backup)",
+                "default": ""
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              }
+            ]
+          }
+        },
+        {
+          "name": "status",
+          "execute": [
+            "set:runs=!aux4 repository read --db ${db} --repository runs --select target,type,status,startedAt,bytes 2>/dev/null | jq -c '. // []' 2>/dev/null || echo '[]'",
+            "set:targets=!aux4 repository read --db ${db} --repository backups --select id,schedule,retain 2>/dev/null | jq -c '. // []' 2>/dev/null || echo '[]'",
+            "echo '${targets}' | jq -c --argjson runs '${runs}' 'map(.id as $$t | ($$runs | map(select(.target==$$t))) as $$tr | ($$tr | map(select(.type==\"backup\" and .status==\"success\")) | sort_by(.startedAt) | last) as $$ls | ($$tr | map(select(.type==\"backup\")) | length) as $$bc | ($$tr | sort_by(.startedAt) | last) as $$lr | {target:$$t, lastSuccess:($$ls.startedAt // \"never\"), age:(if $$ls then (((now - ($$ls.startedAt|fromdateiso8601))/3600) | if . < 1 then \"<1h\" elif . < 24 then \"\\(floor)h\" elif . < 168 then \"\\((./24)|floor)d\" else \"\\((./168)|floor)w\" end) else \"-\" end), lastRun:($$lr.status // \"none\"), backups:$$bc, schedule:(.schedule // \"-\"), retain:.retain})'"
+          ],
+          "render": {
+            "tty": "aux4 render table --table 'target,lastSuccess{format:datetime},age,lastRun,backups,schedule,retain'"
+          },
+          "help": {
+            "text": "Show per-target backup health: last success, age in hours, and last run state (JSON; table on a TTY)",
+            "variables": [
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              }
+            ]
+          }
+        },
+        {
+          "name": "reconcile",
+          "execute": [
+            "aux4 repository find --db '${db}' --repository runs --expr \"status = 'running'\" --select id 2>/dev/null | jq -r '.[]?.id' 2>/dev/null | xargs -n1 -I{} aux4 backup reconcile-one {} --db '${db}' --jobsPath '${jobsPath}'"
+          ],
+          "help": {
+            "text": "Reconcile stale 'running' runs against aux4/jobs: finalize any whose job has finished or died",
+            "variables": [
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "reconcile-one",
+          "private": true,
+          "execute": [
+            "set:job=!aux4 jobs list --path ${jobsPath} 2>/dev/null | jq -c --arg r '${runId}' 'map(select((.onComplete // \"\") | contains(\"record \"+$$r+\" \"))) | .[0] // {}' 2>/dev/null || echo '{}'",
+            "STATE=$(echo '${job}' | jq -r '.state // \"MISSING\"'); PID=$(echo '${job}' | jq -r '.pid // empty'); if [ \"$STATE\" = RUNNING ] && [ -n \"$PID\" ] && kill -0 \"$PID\" 2>/dev/null; then exit 0; fi; EX=$(echo '${job}' | jq -r 'if .exitCode==null then 1 else .exitCode end'); JID=$(echo '${job}' | jq -r '.id // empty'); if [ \"$STATE\" = COMPLETED ] && [ \"$EX\" = 0 ]; then ST=success; else ST=failed; fi; MAN=$(aux4 jobs output --id \"$JID\" --path '${jobsPath}' 2>/dev/null | tail -n1); echo \"$MAN\" | jq -e . >/dev/null 2>&1 || MAN='{}'; aux4 repository read --db '${db}' --repository runs --id '${runId}' | jq -c --argjson m \"$MAN\" --arg st \"$ST\" --arg jid \"$JID\" --arg ex \"$EX\" '.[0] | del(.id) | .status=$$st | .exitCode=($$ex|tonumber) | .finishedAt=(now|todate) | .jobId=(if $$jid==\"\" then (.jobId // null) else $$jid end) | .bytes=(.bytes // $$m.bytes // null) | .checksum=(.checksum // $$m.checksum // null)' | aux4 repository write --db '${db}' --repository runs --id '${runId}' >/dev/null; echo \"Reconciled ${runId} -> $ST\""
+          ],
+          "help": {
+            "text": "Reconcile a single stale run (internal)",
+            "variables": [
+              {
+                "name": "runId",
+                "text": "Run id to reconcile",
+                "arg": true
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "restore",
+          "execute": [
+            "mkdir -p \"$(dirname '${db}')\" '${jobsPath}'",
+            "set:asTarget=!aux4 repository read --db ${db} --repository backups --id '${name}' | jq -r '.[0].id // empty'",
+            "set:asRunTarget=!aux4 repository read --db ${db} --repository runs --id '${name}' | jq -r '.[0].target // empty'",
+            "set:targetName=nvl(asTarget, asRunTarget)",
+            "when:${targetName}==:exit:1:Error: no backup target or run '${name}'",
+            "set:target=!aux4 repository read --db ${db} --repository backups --id '${targetName}' | jq -c '.[0] // empty'",
+            "if [ -z '${target}' ]; then echo \"Error: target '${targetName}' is no longer registered\" >&2; exit 1; fi",
+            "set:target=json:${target}",
+            "set:command=${target.command}",
+            "set:baseConfig=${target.config}",
+            "set:configFile=${target.configFile}",
+            "set:runId=!jq -rn --arg at '${at}' --arg asTarget '${asTarget}' --arg name '${name}' 'if $$at == \"\" then (if $$asTarget == \"\" then $$name else empty end) else $$at end'",
+            "set:runStatus=!aux4 repository read --db ${db} --repository runs --id '${runId}' 2>/dev/null | jq -r 'if (.[0] // null) == null then empty else (.[0].type + \"/\" + .[0].status) end' 2>/dev/null",
+            "when:${runId} && ${runStatus}!=backup/success:exit:1:Error: run '${runId}' is not a successful backup (${runStatus})",
+            "set:specificPath=!aux4 repository read --db ${db} --repository runs --id '${runId}' 2>/dev/null | jq -r '(.[0].path) // empty' 2>/dev/null",
+            "set:latestPath=!aux4 repository find --db ${db} --repository runs --expr \"target = '${targetName}' and type = 'backup' and status = 'success'\" --sort 'startedAt desc' --limit 1 --select path 2>/dev/null | jq -r '.[0].path // empty' 2>/dev/null",
+            "set:srcPath=nvl(specificPath, latestPath)",
+            "when:${srcPath}==:exit:1:Error: no successful backup to restore for '${targetName}'",
+            "set:effectiveConfig=nvl(config, baseConfig)",
+            "set:timestamp=utc(YYYYMMDD[T]HHmmss[Z])",
+            "set:startedAt=utc()",
+            "set:runRecordId=${targetName}-restore-${timestamp}",
+            "set:type=restore",
+            "set:status=running",
+            "nout:echo 'object(targetName:target, type, status, srcPath:path, startedAt)' | aux4 repository write --db '${db}' --repository runs --id '${runRecordId}'",
+            "nout:aux4 jobs run param(jobsPath:path) --command '${command} restore param(effectiveConfig:config) param(configFile) --path ${srcPath}' --onComplete 'aux4 backup record ${runRecordId} --rtarget ${targetName} --rtype restore --rstartedAt ${startedAt} --rpath ${srcPath} --db ${db} --jobsPath ${jobsPath}'",
+            "log:Started restore ${runRecordId} from ${srcPath}"
+          ],
+          "help": {
+            "text": "Restore from a target's latest successful backup, or a specific run id",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name OR a run id (from 'backup list')",
+                "arg": true
+              },
+              {
+                "name": "at",
+                "text": "Specific run id to restore from (defaults to latest successful backup)",
+                "default": ""
+              },
+              {
+                "name": "config",
+                "text": "Override provider config profile for the restore",
+                "default": ""
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "logs",
+          "execute": [
+            "set:latestRunId=!aux4 repository find --db ${db} --repository runs --expr \"target = '${name}'\" --sort 'startedAt desc' --limit 1 --select id 2>/dev/null | jq -r '.[0].id // empty'",
+            "set:runId=nvl(run, latestRunId)",
+            "when:${runId}==:exit:1:Error: no runs found for '${name}'",
+            "set:jobId=!aux4 repository read --db ${db} --repository runs --id '${runId}' | jq -r '.[0].jobId // empty'",
+            "when:${jobId}==:exit:1:Run ${runId} has no job recorded yet (not started or failed to enqueue)",
+            "echo \"# run ${runId} (job ${jobId})\"",
+            "echo '--- status ---'; aux4 jobs status param(jobId:id) param(jobsPath:path) 2>/dev/null",
+            "echo '--- stderr ---'; aux4 jobs output param(jobId:id) param(jobsPath:path) --stream stderr 2>/dev/null",
+            "echo '--- stdout ---'; aux4 jobs output param(jobId:id) param(jobsPath:path) --stream stdout 2>/dev/null"
+          ],
+          "help": {
+            "text": "Show job logs (status, stderr, stdout) for a target's latest run, or a specific --run",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name",
+                "arg": true
+              },
+              {
+                "name": "run",
+                "text": "Specific run id (defaults to the target's latest run)",
+                "default": ""
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prune",
+          "execute": [
+            "when:${name}==all:aux4 repository read --db '${db}' --repository backups --select id | jq -r '.[].id' | xargs -n1 -I{} aux4 backup prune-one {} --db '${db}' param(retain)",
+            "when:${name}!=all:aux4 backup prune-one '${name}' --db '${db}' param(retain)"
+          ],
+          "help": {
+            "text": "Prune old local artifacts for a target, or 'all' for every target, keeping the last N successful backups",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name, or 'all' to prune every registered target",
+                "arg": true
+              },
+              {
+                "name": "retain",
+                "text": "Number of successful backups to keep (defaults to the target's retain value)",
+                "default": ""
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prune-one",
+          "private": true,
+          "execute": [
+            "set:targetRetain=!aux4 repository read --db ${db} --repository backups --id '${name}' | jq -r '.[0].retain // 7'",
+            "set:keep=nvl(retain, targetRetain)",
+            "json:aux4 repository find --db ${db} --repository runs --expr \"target = '${name}' and type = 'backup' and status = 'success'\" --sort 'startedAt desc' --offset ${keep} --select id,path",
+            "each:rm -f '${item.path}'; aux4 repository delete --db '${db}' --repository runs --id '${item.id}'; echo 'Pruned ${item.id}'"
+          ],
+          "help": {
+            "text": "Prune old local artifacts for a single target (internal)",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name",
+                "arg": true
+              },
+              {
+                "name": "retain",
+                "text": "Number of successful backups to keep (defaults to the target's retain value)",
+                "default": ""
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              }
+            ]
+          }
+        },
+        {
+          "name": "schedule",
+          "execute": [
+            "aux4 cron remove --port '${port}' --name 'backup-${name}' >/dev/null 2>&1; aux4 cron add --port '${port}' --name 'backup-${name}' --every '${every}' param(at) param(max) --run \"aux4 backup run ${name} --db path(db) --jobsPath path(jobsPath)\"",
+            "log:Scheduled backup-${name} (every ${every}) on cron port ${port}"
+          ],
+          "help": {
+            "text": "Add or replace the cron task for a target",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name",
+                "arg": true
+              },
+              {
+                "name": "every",
+                "text": "Cron schedule expression (e.g. '1 day', '15 min', 'monday', '30s')"
+              },
+              {
+                "name": "at",
+                "text": "Optional time of day (HH:MM)",
+                "default": ""
+              },
+              {
+                "name": "max",
+                "text": "Optional max executions before the cron task auto-removes",
+                "default": ""
+              },
+              {
+                "name": "port",
+                "text": "Cron scheduler port",
+                "default": "8421"
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file (resolved to an absolute path and baked into the scheduled run)",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory (resolved to an absolute path and baked into the scheduled run)",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "unschedule",
+          "execute": [
+            "aux4 cron remove --port '${port}' --name 'backup-${name}'",
+            "log:Unscheduled backup-${name}"
+          ],
+          "help": {
+            "text": "Remove the cron task for a target",
+            "variables": [
+              {
+                "name": "name",
+                "text": "Target name",
+                "arg": true
+              },
+              {
+                "name": "port",
+                "text": "Cron scheduler port",
+                "default": "8421"
+              }
+            ]
+          }
+        },
+        {
+          "name": "jobs",
+          "execute": [
+            "profile:backup:jobs"
+          ],
+          "help": {
+            "text": "Inspect backup/restore jobs (list, status, tail, logs)"
+          }
+        }
+      ]
+    },
+    {
+      "name": "backup:jobs",
+      "commands": [
+        {
+          "name": "list",
+          "execute": [
+            "aux4 jobs list param(jobsPath:path)"
+          ],
+          "help": {
+            "text": "List backup/restore jobs",
+            "variables": [
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "status",
+          "execute": [
+            "set:jobId=!aux4 repository read --db ${db} --repository runs --id '${run}' | jq -r '.[0].jobId // empty'",
+            "when:${jobId}==:exit:1:Error: run '${run}' has no job (not found or not started)",
+            "aux4 jobs status param(jobId:id) param(jobsPath:path)"
+          ],
+          "help": {
+            "text": "Show the job status for a run",
+            "variables": [
+              {
+                "name": "run",
+                "text": "Run id (from 'aux4 backup list')",
+                "arg": true
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "tail",
+          "execute": [
+            "set:jobId=!aux4 repository read --db ${db} --repository runs --id '${run}' | jq -r '.[0].jobId // empty'",
+            "when:${jobId}==:exit:1:Error: run '${run}' has no job (not found or not started)",
+            "aux4 jobs tail param(jobId:id) param(jobsPath:path)"
+          ],
+          "help": {
+            "text": "Tail a run's job output in real time",
+            "variables": [
+              {
+                "name": "run",
+                "text": "Run id (from 'aux4 backup list')",
+                "arg": true
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "logs",
+          "execute": [
+            "set:jobId=!aux4 repository read --db ${db} --repository runs --id '${run}' | jq -r '.[0].jobId // empty'",
+            "when:${jobId}==:exit:1:Error: run '${run}' has no job (not found or not started)",
+            "echo \"# run ${run} (job ${jobId})\"",
+            "echo '--- status ---'; aux4 jobs status param(jobId:id) param(jobsPath:path) 2>/dev/null",
+            "echo '--- stderr ---'; aux4 jobs output param(jobId:id) param(jobsPath:path) --stream stderr 2>/dev/null",
+            "echo '--- stdout ---'; aux4 jobs output param(jobId:id) param(jobsPath:path) --stream stdout 2>/dev/null"
+          ],
+          "help": {
+            "text": "Show status + stderr + stdout for a run's job",
+            "variables": [
+              {
+                "name": "run",
+                "text": "Run id (from 'aux4 backup list')",
+                "arg": true
+              },
+              {
+                "name": "db",
+                "text": "Catalog database file",
+                "default": "${aux4HomeDir}/backup/catalog.db"
+              },
+              {
+                "name": "jobsPath",
+                "text": "Jobs storage directory",
+                "default": "${aux4HomeDir}/backup/jobs"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
