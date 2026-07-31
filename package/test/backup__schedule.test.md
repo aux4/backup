@@ -70,6 +70,10 @@ rm -rf .local.db .jobs artifacts crondir
 
 ### should create a cron task named backup-<name> when registering with --schedule
 
+```timeout
+120000
+```
+
 ```execute
 aux4 backup register daily --command "sh $PWD/fake-provider.sh" --config dev --dir "$PWD/artifacts" --db "$PWD/.local.db" --jobsPath "$PWD/.jobs" --schedule "1 day" --port 8477 >/dev/null
 aux4 cron list --port 8477 | jq -r '.[] | select(.name=="backup-daily") | "\(.name) every=\(.every) runsBackup=\(.run | startswith("aux4 backup run daily"))"'

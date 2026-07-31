@@ -39,12 +39,12 @@
           "name": "apply",
           "execute": [
             "set:desired=!aux4 config get --file value(policyFile) --name targets | jq -c '. // {}'",
-            "json:echo '${desired}' | jq -c '[keys[] as $k | {id: $k} + .[$k]]'",
-            "each:aux4 backup apply-one '${item.id}' --target '${item}' --policyFile '${policyFile}' --db '${db}' --jobsPath '${jobsPath}' --port '${port}'",
-            "set:desiredIds=!echo '${desired}' | jq -rc 'keys'",
-            "set:currentIds=!aux4 repository read --db '${db}' --repository backups --select id 2>/dev/null | jq -rc '[.[].id]' || echo '[]'",
-            "json:echo '${currentIds}' | jq -c --argjson des '${desiredIds}' '. - $des | map({id: .})'",
-            "each:aux4 backup deregister '${item.id}' --db '${db}' --port '${port}'"
+            "json:echo value(desired) | jq -c '[keys[] as $k | {id: $k} + .[$k]]'",
+            "each:aux4 backup apply-one '${item.id}' --target '${item}' param(policyFile) param(db) param(jobsPath) param(port)",
+            "set:desiredIds=!echo value(desired) | jq -rc 'keys'",
+            "set:currentIds=!aux4 repository read --db value(db) --repository backups --select id 2>/dev/null | jq -rc '[.[].id]' || echo '[]'",
+            "json:echo value(currentIds) | jq -c --argjson des value(desiredIds) '. - $des | map({id: .})'",
+            "each:aux4 backup deregister '${item.id}' param(db) param(port)"
           ],
           "help": {
             "text": "Converge backup targets from a policy file: register what is defined, deregister what is not",
@@ -83,14 +83,14 @@
             "set:retain=nvl(target.retain, '7')",
             "set:schedule=${target.schedule}",
             "set:at=${target.at}",
-            "set:configFilePath=!echo '${policyFile}' | xargs dirname",
+            "set:configFilePath=!echo value(policyFile) | xargs dirname",
             "set:targetConfigFile=${target.configFile}",
-            "set:existing=!aux4 repository read --db '${db}' --repository backups --id '${name}' 2>/dev/null | jq -c '.[0] // {}'",
-            "set:changed=!echo '${existing}' | jq -r --arg cmd '${command}' --arg cfg '${config}' --arg dst 'path(dir)' --arg ret '${retain}' 'if .command==$cmd and .config==$cfg and .destination==$dst and (.retain|tostring)==$ret then \"no\" else \"yes\" end' 2>/dev/null || echo yes",
+            "set:existing=!aux4 repository read --db value(db) --repository backups --id value(name) 2>/dev/null | jq -c '.[0] // {}'",
+            "set:changed=!echo value(existing) | jq -r --arg cmd value(command) --arg cfg value(config) --arg dst 'path(dir)' --arg ret value(retain) 'if .command==$cmd and .config==$cfg and .destination==$dst and (.retain|tostring)==$ret then \"no\" else \"yes\" end' 2>/dev/null || echo yes",
             "when:${changed}==no:log:${name} (unchanged)",
             "when:${changed}==no:exit:0:",
-            "nout:aux4 repository read --db '${db}' --repository backups --id '${name}' 2>/dev/null | jq -e '.[0]' >/dev/null 2>&1 && aux4 backup deregister '${name}' --db '${db}' --port '${port}' >/dev/null 2>&1 || true",
-            "aux4 backup register '${name}' --command '${command}' --config '${config}' param(targetConfigFile:configFile) --dir '${dir}' --retain '${retain}' param(schedule) param(at) --db '${db}' --jobsPath '${jobsPath}' --port '${port}'"
+            "nout:aux4 repository read --db value(db) --repository backups --id value(name) 2>/dev/null | jq -e '.[0]' >/dev/null 2>&1 && aux4 backup deregister value(name) --db value(db) --port value(port) >/dev/null 2>&1 || true",
+            "aux4 backup register value(name) param(command) param(config) param(targetConfigFile:configFile) param(dir) param(retain) param(schedule) param(at) param(db) param(jobsPath) param(port)"
           ],
           "help": {
             "text": "Apply a single target from a policy file (internal)",
@@ -129,11 +129,11 @@
         {
           "name": "register",
           "execute": [
-            "mkdir -p \"$(dirname '${db}')\"",
+            "mkdir -p \"$(dirname value(db))\"",
             "set:createdAt=utc()",
-            "nout:jq -cn --arg command '${command}' --arg config '${config}' --arg configFile 'path(configFile)' --arg destination 'path(dir)' --arg retain '${retain}' --arg schedule '${schedule}' --arg at '${at}' --arg createdAt '${createdAt}' '{command:$$command,config:$$config,configFile:$$configFile,destination:$$destination,retain:($$retain|tonumber),schedule:$$schedule,at:$$at,createdAt:$$createdAt}' | aux4 repository write --db '${db}' --repository backups --id '${name}'",
-            "log:Registered backup target '${name}' -> ${dir}",
-            "when:${schedule}:aux4 backup schedule '${name}' --every '${schedule}' param(at) param(max) --db '${db}' --jobsPath '${jobsPath}' --port '${port}'"
+            "nout:jq -cn --arg command value(command) --arg config value(config) --arg configFile 'path(configFile)' --arg destination 'path(dir)' --arg retain value(retain) --arg schedule value(schedule) --arg at value(at) --arg createdAt value(createdAt) '{command:$$command,config:$$config,configFile:$$configFile,destination:$$destination,retain:($$retain|tonumber),schedule:$$schedule,at:$$at,createdAt:$$createdAt}' | aux4 repository write --db value(db) --repository backups --id value(name)",
+            "log:Registered backup target ${name} -> ${dir}",
+            "when:${schedule}:aux4 backup schedule value(name) --every value(schedule) param(at) param(max) param(db) param(jobsPath) param(port)"
           ],
           "help": {
             "text": "Register a backup target in the catalog",
@@ -202,13 +202,15 @@
         {
           "name": "deregister",
           "execute": [
-            "set:found=!aux4 repository read --db ${db} --repository backups --id '${name}' | jq -r '.[0].id // empty'",
-            "when:${found}==:exit:1:Error: no backup target '${name}' registered",
-            "aux4 cron remove --port '${port}' --name 'backup-${name}' >/dev/null 2>&1; true",
-            "nout:aux4 repository delete --db '${db}' --repository backups --id '${name}'",
-            "when:${purge}:json:aux4 repository find --db ${db} --repository runs --expr \"target = '${name}'\" --select id,path",
-            "when:${purge}:each:rm -f '${item.path}'; aux4 repository delete --db '${db}' --repository runs --id '${item.id}'; echo 'Purged run ${item.id}'",
-            "log:Deregistered backup target '${name}'"
+            "set:found=!aux4 repository read --db value(db) --repository backups --id value(name) | jq -r '.[0].id // empty'",
+            "when:${found}==:exit:1:Error: no backup target ${name} registered",
+            "set:cronName=backup-${name}",
+            "aux4 cron remove param(port) --name value(cronName) >/dev/null 2>&1; true",
+            "nout:aux4 repository delete --db value(db) --repository backups --id value(name)",
+            "when:${purge}:set:purgeExpr=!printf \"target = '%s'\" value(name)",
+            "when:${purge}:json:aux4 repository find --db value(db) --repository runs --expr value(purgeExpr) --select id,path",
+            "when:${purge}:each:rm -f '${item.path}'; aux4 repository delete --db value(db) --repository runs --id '${item.id}'; echo 'Pruned run ${item.id}'",
+            "log:Deregistered backup target ${name}"
           ],
           "help": {
             "text": "Remove a backup target from the catalog and its cron schedule",
@@ -239,8 +241,8 @@
         {
           "name": "run",
           "execute": [
-            "when:${name}==all:aux4 repository read --db '${db}' --repository backups --select id | jq -r '.[].id' | xargs -n1 -I{} aux4 backup run-one {} --db '${db}' --jobsPath '${jobsPath}' param(wait)",
-            "when:${name}!=all:aux4 backup run-one '${name}' --db '${db}' --jobsPath '${jobsPath}' param(wait)"
+            "when:${name}==all:aux4 repository read --db value(db) --repository backups --select id | jq -r '.[].id' | xargs -n1 -I{} aux4 backup run-one {} --db value(db) --jobsPath value(jobsPath) param(wait)",
+            "when:${name}!=all:aux4 backup run-one value(name) param(db) param(jobsPath) param(wait)"
           ],
           "help": {
             "text": "Run a backup for a target, or 'all' to run every registered target",
@@ -272,10 +274,10 @@
           "name": "run-one",
           "private": true,
           "execute": [
-            "mkdir -p \"$(dirname '${db}')\" '${jobsPath}'",
-            "set:target=!aux4 repository read --db ${db} --repository backups --id ${name} | jq -c '.[0]'",
-            "set:found=!echo '${target}' | jq -r 'if .==null then \"no\" else \"yes\" end'",
-            "when:${found}==no:exit:1:Error: no backup target '${name}' registered",
+            "mkdir -p \"$(dirname value(db))\" value(jobsPath)",
+            "set:target=!aux4 repository read --db value(db) --repository backups --id value(name) | jq -c '.[0]'",
+            "set:found=!echo value(target) | jq -r 'if .==null then \"no\" else \"yes\" end'",
+            "when:${found}==no:exit:1:Error: no backup target ${name} registered",
             "set:target=json:${target}",
             "set:command=${target.command}",
             "set:config=${target.config}",
@@ -285,13 +287,18 @@
             "set:startedAt=utc()",
             "set:runId=${name}-${timestamp}",
             "set:path=${destination}/${runId}",
-            "mkdir -p \"${destination}\"",
+            "mkdir -p value(destination)",
             "set:type=backup",
             "set:status=running",
-            "nout:echo 'object(name:target, type, status, path, startedAt)' | aux4 repository write --db '${db}' --repository runs --id '${runId}'",
-            "nout:aux4 jobs run param(jobsPath:path) --command '${command} backup params(config, configFile) --path ${path}' --onComplete 'aux4 backup record ${runId} --rtarget ${name} --rtype backup --rstartedAt ${startedAt} --rpath ${path} --db ${db} --jobsPath ${jobsPath}'",
+            "nout:echo 'object(name:target, type, status, path, startedAt)' | aux4 repository write --db value(db) --repository runs --id value(runId)",
+            "set:providerFlags=",
+            "when:${config}:set:providerFlags=${providerFlags} --config ${config}",
+            "when:${configFile}:set:providerFlags=${providerFlags} --configFile ${configFile}",
+            "set:jobCommand=${command} backup ${providerFlags} --path ${path}",
+            "set:onCompleteCmd=aux4 backup record ${runId} --rtarget ${name} --rtype backup --rstartedAt ${startedAt} --rpath ${path} --db ${db} --jobsPath ${jobsPath}",
+            "nout:aux4 jobs run param(jobsPath:path) --command value(jobCommand) --onComplete value(onCompleteCmd)",
             "log:Started backup run ${runId} (${path})",
-            "when:${wait}:for i in $(seq 1 3600); do S=$(aux4 repository read --db '${db}' --repository runs --id '${runId}' | jq -r '.[0].status'); [ \"$S\" != running ] && break; sleep 1; done; echo \"Run ${runId} finished: $S\""
+            "when:${wait}:for i in $(seq 1 3600); do S=$(aux4 repository read --db value(db) --repository runs --id value(runId) | jq -r '.[0].status'); [ \"$S\" != running ] && break; sleep 1; done; echo 'Run' value(runId) 'finished:' $S"
           ],
           "help": {
             "text": "Run a backup for a single target (internal)",
@@ -323,7 +330,7 @@
           "name": "record",
           "private": true,
           "execute": [
-            "nout:MANIFEST=$(aux4 jobs output --id \"$AUX4_JOB_ID\" --path '${jobsPath}' 2>/dev/null | tail -n1); echo \"$MANIFEST\" | jq -e . >/dev/null 2>&1 || MANIFEST='{}'; echo \"$MANIFEST\" | jq -c --arg target '${rtarget}' --arg type '${rtype}' --arg startedAt '${rstartedAt}' --arg path '${rpath}' --arg jobId \"$AUX4_JOB_ID\" --arg exit \"$AUX4_JOB_EXIT_CODE\" '{target:$$target,type:$$type,path:(.path // $$path),startedAt:$$startedAt,finishedAt:(now|todate),status:(if $$exit==\"0\" then \"success\" else \"failed\" end),exitCode:($$exit|tonumber),jobId:$$jobId,bytes:(.bytes // null),checksum:(.checksum // null)}' | aux4 repository write --db '${db}' --repository runs --id '${runId}'"
+            "nout:MANIFEST=$(aux4 jobs output --id \"$AUX4_JOB_ID\" --path value(jobsPath) 2>/dev/null | tail -n1); echo \"$MANIFEST\" | jq -e . >/dev/null 2>&1 || MANIFEST='{}'; echo \"$MANIFEST\" | jq -c --arg target value(rtarget) --arg type value(rtype) --arg startedAt value(rstartedAt) --arg path value(rpath) --arg jobId \"$AUX4_JOB_ID\" --arg exit \"$AUX4_JOB_EXIT_CODE\" '{target:$$target,type:$$type,path:(.path // $$path),startedAt:$$startedAt,finishedAt:(now|todate),status:(if $$exit==\"0\" then \"success\" else \"failed\" end),exitCode:($$exit|tonumber),jobId:$$jobId,bytes:(.bytes // null),checksum:(.checksum // null)}' | aux4 repository write --db value(db) --repository runs --id value(runId)"
           ],
           "help": {
             "text": "Finalize a run record from a completed job (internal, onComplete hook)",
@@ -365,7 +372,7 @@
         {
           "name": "targets",
           "execute": [
-            "aux4 repository read --db '${db}' --repository backups --sort 'createdAt desc' --select id,command,config,destination,retain,schedule 2>/dev/null || echo '[]'"
+            "aux4 repository read --db value(db) --repository backups --sort 'createdAt desc' --select id,command,config,destination,retain,schedule 2>/dev/null || echo '[]'"
           ],
           "render": {
             "tty": "aux4 render table --table 'id,command,config,destination,retain,schedule'"
@@ -384,11 +391,8 @@
         {
           "name": "list",
           "execute": [
-            "set:targetCond=1=1",
-            "when:${target}:set:targetCond=target = '${target}'",
-            "set:statusCond=1=1",
-            "when:${status}:set:statusCond=status = '${status}'",
-            "aux4 repository find --db '${db}' --repository runs --expr \"${targetCond} and ${statusCond}\" --sort 'startedAt desc' param(limit) --select id,type,status,bytes,startedAt 2>/dev/null || echo '[]'"
+            "set:expr=!E='1=1'; T=value(target); S=value(status); [ -n \"$$T\" ] && E=\"$$E and target = '$$T'\"; [ -n \"$$S\" ] && E=\"$$E and status = '$$S'\"; echo \"$$E\"",
+            "aux4 repository find --db value(db) --repository runs --expr value(expr) --sort 'startedAt desc' param(limit) --select id,type,status,bytes,startedAt 2>/dev/null || echo '[]'"
           ],
           "render": {
             "tty": "aux4 render table --table 'id,type,status,bytes,startedAt{format:datetime}'"
@@ -422,14 +426,15 @@
         {
           "name": "verify",
           "execute": [
-            "set:specificRun=!aux4 repository read --db ${db} --repository runs --id '${at}' 2>/dev/null | jq -r '.[0].id // empty'",
-            "set:latestRun=!aux4 repository find --db ${db} --repository runs --expr \"target = '${name}' and type = 'backup' and status = 'success'\" --sort 'startedAt desc' --limit 1 --select id 2>/dev/null | jq -r '.[0].id // empty'",
+            "set:specificRun=!aux4 repository read --db value(db) --repository runs --id value(at) 2>/dev/null | jq -r '.[0].id // empty'",
+            "set:verifyExpr=!printf \"target = '%s' and type = 'backup' and status = 'success'\" value(name)",
+            "set:latestRun=!aux4 repository find --db value(db) --repository runs --expr value(verifyExpr) --sort 'startedAt desc' --limit 1 --select id 2>/dev/null | jq -r '.[0].id // empty'",
             "set:runId=nvl(specificRun, latestRun)",
-            "when:${runId}==:exit:1:Error: no successful backup to verify for '${name}'",
-            "set:vpath=!aux4 repository read --db ${db} --repository runs --id '${runId}' | jq -r '.[0].path // empty'",
-            "set:vbytes=!aux4 repository read --db ${db} --repository runs --id '${runId}' | jq -r '.[0].bytes // empty'",
-            "test -f '${vpath}' || { echo \"MISSING ${runId}: ${vpath}\" >&2; exit 1; }",
-            "set:actual=!wc -c '${vpath}' | awk '{print $$1}'",
+            "when:${runId}==:exit:1:Error: no successful backup to verify for ${name}",
+            "set:vpath=!aux4 repository read --db value(db) --repository runs --id value(runId) | jq -r '.[0].path // empty'",
+            "set:vbytes=!aux4 repository read --db value(db) --repository runs --id value(runId) | jq -r '.[0].bytes // empty'",
+            "test -f value(vpath) || { echo 'MISSING' value(runId) value(vpath) >&2; exit 1; }",
+            "set:actual=!wc -c value(vpath) | awk '{print $$1}'",
             "when:${vbytes} && ${actual}!=${vbytes}:exit:1:SIZE MISMATCH ${runId}: recorded ${vbytes} bytes, found ${actual}",
             "log:ok ${runId}: ${vpath} (${actual} bytes)"
           ],
@@ -457,9 +462,9 @@
         {
           "name": "status",
           "execute": [
-            "set:runs=!aux4 repository read --db ${db} --repository runs --select target,type,status,startedAt,bytes 2>/dev/null | jq -c '. // []' 2>/dev/null || echo '[]'",
-            "set:targets=!aux4 repository read --db ${db} --repository backups --select id,schedule,retain 2>/dev/null | jq -c '. // []' 2>/dev/null || echo '[]'",
-            "echo '${targets}' | jq -c --argjson runs '${runs}' 'map(.id as $$t | ($$runs | map(select(.target==$$t))) as $$tr | ($$tr | map(select(.type==\"backup\" and .status==\"success\")) | sort_by(.startedAt) | last) as $$ls | ($$tr | map(select(.type==\"backup\")) | length) as $$bc | ($$tr | sort_by(.startedAt) | last) as $$lr | {target:$$t, lastSuccess:($$ls.startedAt // \"never\"), age:(if $$ls then (((now - ($$ls.startedAt|fromdateiso8601))/3600) | if . < 1 then \"<1h\" elif . < 24 then \"\\(floor)h\" elif . < 168 then \"\\((./24)|floor)d\" else \"\\((./168)|floor)w\" end) else \"-\" end), lastRun:($$lr.status // \"none\"), backups:$$bc, schedule:(.schedule // \"-\"), retain:.retain})'"
+            "set:runs=!aux4 repository read --db value(db) --repository runs --select target,type,status,startedAt,bytes 2>/dev/null | jq -c '. // []' 2>/dev/null || echo '[]'",
+            "set:targets=!aux4 repository read --db value(db) --repository backups --select id,schedule,retain 2>/dev/null | jq -c '. // []' 2>/dev/null || echo '[]'",
+            "echo value(targets) | jq -c --argjson r value(runs) 'map(.id as $$t | ($$r | map(select(.target==$$t))) as $$tr | ($$tr | map(select(.type==\"backup\" and .status==\"success\")) | sort_by(.startedAt) | last) as $$ls | ($$tr | map(select(.type==\"backup\")) | length) as $$bc | ($$tr | sort_by(.startedAt) | last) as $$lr | {target:$$t, lastSuccess:($$ls.startedAt // \"never\"), age:(if $$ls then (((now - ($$ls.startedAt|fromdateiso8601))/3600) | if . < 1 then \"<1h\" elif . < 24 then \"\\(floor)h\" elif . < 168 then \"\\((./24)|floor)d\" else \"\\((./168)|floor)w\" end) else \"-\" end), lastRun:($$lr.status // \"none\"), backups:$$bc, schedule:(.schedule // \"-\"), retain:.retain})'"
           ],
           "render": {
             "tty": "aux4 render table --table 'target,lastSuccess{format:datetime},age,lastRun,backups,schedule,retain'"
@@ -478,7 +483,7 @@
         {
           "name": "reconcile",
           "execute": [
-            "aux4 repository find --db '${db}' --repository runs --expr \"status = 'running'\" --select id 2>/dev/null | jq -r '.[]?.id' 2>/dev/null | xargs -n1 -I{} aux4 backup reconcile-one {} --db '${db}' --jobsPath '${jobsPath}'"
+            "aux4 repository find --db value(db) --repository runs --expr \"status = 'running'\" --select id 2>/dev/null | jq -r '.[]?.id' 2>/dev/null | xargs -n1 -I{} aux4 backup reconcile-one {} --db value(db) --jobsPath value(jobsPath)"
           ],
           "help": {
             "text": "Reconcile stale 'running' runs against aux4/jobs: finalize any whose job has finished or died",
@@ -500,8 +505,8 @@
           "name": "reconcile-one",
           "private": true,
           "execute": [
-            "set:job=!aux4 jobs list --path ${jobsPath} 2>/dev/null | jq -c --arg r '${runId}' 'map(select((.onComplete // \"\") | contains(\"record \"+$$r+\" \"))) | .[0] // {}' 2>/dev/null || echo '{}'",
-            "STATE=$(echo '${job}' | jq -r '.state // \"MISSING\"'); PID=$(echo '${job}' | jq -r '.pid // empty'); if [ \"$STATE\" = RUNNING ] && [ -n \"$PID\" ] && kill -0 \"$PID\" 2>/dev/null; then exit 0; fi; EX=$(echo '${job}' | jq -r 'if .exitCode==null then 1 else .exitCode end'); JID=$(echo '${job}' | jq -r '.id // empty'); if [ \"$STATE\" = COMPLETED ] && [ \"$EX\" = 0 ]; then ST=success; else ST=failed; fi; MAN=$(aux4 jobs output --id \"$JID\" --path '${jobsPath}' 2>/dev/null | tail -n1); echo \"$MAN\" | jq -e . >/dev/null 2>&1 || MAN='{}'; aux4 repository read --db '${db}' --repository runs --id '${runId}' | jq -c --argjson m \"$MAN\" --arg st \"$ST\" --arg jid \"$JID\" --arg ex \"$EX\" '.[0] | del(.id) | .status=$$st | .exitCode=($$ex|tonumber) | .finishedAt=(now|todate) | .jobId=(if $$jid==\"\" then (.jobId // null) else $$jid end) | .bytes=(.bytes // $$m.bytes // null) | .checksum=(.checksum // $$m.checksum // null)' | aux4 repository write --db '${db}' --repository runs --id '${runId}' >/dev/null; echo \"Reconciled ${runId} -> $ST\""
+            "set:job=!aux4 jobs list --path value(jobsPath) 2>/dev/null | jq -c --arg r value(runId) 'map(select((.onComplete // \"\") | contains(\"record \"+$$r+\" \"))) | .[0] // {}' 2>/dev/null || echo '{}'",
+            "STATE=$(echo value(job) | jq -r '.state // \"MISSING\"'); PID=$(echo value(job) | jq -r '.pid // empty'); if [ \"$STATE\" = RUNNING ] && [ -n \"$PID\" ] && kill -0 \"$PID\" 2>/dev/null; then exit 0; fi; EX=$(echo value(job) | jq -r 'if .exitCode==null then 1 else .exitCode end'); JID=$(echo value(job) | jq -r '.id // empty'); if [ \"$STATE\" = COMPLETED ] && [ \"$EX\" = 0 ]; then ST=success; else ST=failed; fi; MAN=$(aux4 jobs output --id \"$JID\" --path value(jobsPath) 2>/dev/null | tail -n1); echo \"$MAN\" | jq -e . >/dev/null 2>&1 || MAN='{}'; aux4 repository read --db value(db) --repository runs --id value(runId) | jq -c --argjson m \"$MAN\" --arg st \"$ST\" --arg jid \"$JID\" --arg ex \"$EX\" '.[0] | del(.id) | .status=$$st | .exitCode=($$ex|tonumber) | .finishedAt=(now|todate) | .jobId=(if $$jid==\"\" then (.jobId // null) else $$jid end) | .bytes=(.bytes // $$m.bytes // null) | .checksum=(.checksum // $$m.checksum // null)' | aux4 repository write --db value(db) --repository runs --id value(runId) >/dev/null; echo 'Reconciled' value(runId) '-> '$ST"
           ],
           "help": {
             "text": "Reconcile a single stale run (internal)",
@@ -527,32 +532,38 @@
         {
           "name": "restore",
           "execute": [
-            "mkdir -p \"$(dirname '${db}')\" '${jobsPath}'",
-            "set:asTarget=!aux4 repository read --db ${db} --repository backups --id '${name}' | jq -r '.[0].id // empty'",
-            "set:asRunTarget=!aux4 repository read --db ${db} --repository runs --id '${name}' | jq -r '.[0].target // empty'",
+            "mkdir -p \"$(dirname value(db))\" value(jobsPath)",
+            "set:asTarget=!aux4 repository read --db value(db) --repository backups --id value(name) | jq -r '.[0].id // empty'",
+            "set:asRunTarget=!aux4 repository read --db value(db) --repository runs --id value(name) | jq -r '.[0].target // empty'",
             "set:targetName=nvl(asTarget, asRunTarget)",
-            "when:${targetName}==:exit:1:Error: no backup target or run '${name}'",
-            "set:target=!aux4 repository read --db ${db} --repository backups --id '${targetName}' | jq -c '.[0] // empty'",
-            "if [ -z '${target}' ]; then echo \"Error: target '${targetName}' is no longer registered\" >&2; exit 1; fi",
+            "when:${targetName}==:exit:1:Error: no backup target or run ${name}",
+            "set:target=!aux4 repository read --db value(db) --repository backups --id value(targetName) | jq -c '.[0] // empty'",
+            "if [ -z value(target) ]; then echo 'Error: target' value(targetName) 'is no longer registered' >&2; exit 1; fi",
             "set:target=json:${target}",
             "set:command=${target.command}",
             "set:baseConfig=${target.config}",
             "set:configFile=${target.configFile}",
-            "set:runId=!jq -rn --arg at '${at}' --arg asTarget '${asTarget}' --arg name '${name}' 'if $$at == \"\" then (if $$asTarget == \"\" then $$name else empty end) else $$at end'",
-            "set:runStatus=!aux4 repository read --db ${db} --repository runs --id '${runId}' 2>/dev/null | jq -r 'if (.[0] // null) == null then empty else (.[0].type + \"/\" + .[0].status) end' 2>/dev/null",
-            "when:${runId} && ${runStatus}!=backup/success:exit:1:Error: run '${runId}' is not a successful backup (${runStatus})",
-            "set:specificPath=!aux4 repository read --db ${db} --repository runs --id '${runId}' 2>/dev/null | jq -r '(.[0].path) // empty' 2>/dev/null",
-            "set:latestPath=!aux4 repository find --db ${db} --repository runs --expr \"target = '${targetName}' and type = 'backup' and status = 'success'\" --sort 'startedAt desc' --limit 1 --select path 2>/dev/null | jq -r '.[0].path // empty' 2>/dev/null",
+            "set:runId=!jq -rn --arg at value(at) --arg asTarget value(asTarget) --arg name value(name) 'if $$at == \"\" then (if $$asTarget == \"\" then $$name else empty end) else $$at end'",
+            "set:runStatus=!aux4 repository read --db value(db) --repository runs --id value(runId) 2>/dev/null | jq -r 'if (.[0] // null) == null then empty else (.[0].type + \"/\" + .[0].status) end' 2>/dev/null",
+            "when:${runId} && ${runStatus}!=backup/success:exit:1:Error: run ${runId} is not a successful backup (${runStatus})",
+            "set:specificPath=!aux4 repository read --db value(db) --repository runs --id value(runId) 2>/dev/null | jq -r '(.[0].path) // empty' 2>/dev/null",
+            "set:restoreExpr=!printf \"target = '%s' and type = 'backup' and status = 'success'\" value(targetName)",
+            "set:latestPath=!aux4 repository find --db value(db) --repository runs --expr value(restoreExpr) --sort 'startedAt desc' --limit 1 --select path 2>/dev/null | jq -r '.[0].path // empty' 2>/dev/null",
             "set:srcPath=nvl(specificPath, latestPath)",
-            "when:${srcPath}==:exit:1:Error: no successful backup to restore for '${targetName}'",
+            "when:${srcPath}==:exit:1:Error: no successful backup to restore for ${targetName}",
             "set:effectiveConfig=nvl(config, baseConfig)",
             "set:timestamp=utc(YYYYMMDD[T]HHmmss[Z])",
             "set:startedAt=utc()",
             "set:runRecordId=${targetName}-restore-${timestamp}",
             "set:type=restore",
             "set:status=running",
-            "nout:echo 'object(targetName:target, type, status, srcPath:path, startedAt)' | aux4 repository write --db '${db}' --repository runs --id '${runRecordId}'",
-            "nout:aux4 jobs run param(jobsPath:path) --command '${command} restore param(effectiveConfig:config) param(configFile) --path ${srcPath}' --onComplete 'aux4 backup record ${runRecordId} --rtarget ${targetName} --rtype restore --rstartedAt ${startedAt} --rpath ${srcPath} --db ${db} --jobsPath ${jobsPath}'",
+            "nout:echo 'object(targetName:target, type, status, srcPath:path, startedAt)' | aux4 repository write --db value(db) --repository runs --id value(runRecordId)",
+            "set:restoreFlags=",
+            "when:${effectiveConfig}:set:restoreFlags=${restoreFlags} --config ${effectiveConfig}",
+            "when:${configFile}:set:restoreFlags=${restoreFlags} --configFile ${configFile}",
+            "set:restoreJobCmd=${command} restore ${restoreFlags} --path ${srcPath}",
+            "set:restoreOnComplete=aux4 backup record ${runRecordId} --rtarget ${targetName} --rtype restore --rstartedAt ${startedAt} --rpath ${srcPath} --db ${db} --jobsPath ${jobsPath}",
+            "nout:aux4 jobs run param(jobsPath:path) --command value(restoreJobCmd) --onComplete value(restoreOnComplete)",
             "log:Started restore ${runRecordId} from ${srcPath}"
           ],
           "help": {
@@ -589,12 +600,14 @@
         {
           "name": "logs",
           "execute": [
-            "set:latestRunId=!aux4 repository find --db ${db} --repository runs --expr \"target = '${name}'\" --sort 'startedAt desc' --limit 1 --select id 2>/dev/null | jq -r '.[0].id // empty'",
+            "set:logsExpr=!printf \"target = '%s'\" value(name)",
+            "set:latestRunId=!aux4 repository find --db value(db) --repository runs --expr value(logsExpr) --sort 'startedAt desc' --limit 1 --select id 2>/dev/null | jq -r '.[0].id // empty'",
             "set:runId=nvl(run, latestRunId)",
-            "when:${runId}==:exit:1:Error: no runs found for '${name}'",
-            "set:jobId=!aux4 repository read --db ${db} --repository runs --id '${runId}' | jq -r '.[0].jobId // empty'",
+            "when:${runId}==:exit:1:Error: no runs found for ${name}",
+            "set:jobId=!aux4 repository read --db value(db) --repository runs --id value(runId) | jq -r '.[0].jobId // empty'",
             "when:${jobId}==:exit:1:Run ${runId} has no job recorded yet (not started or failed to enqueue)",
-            "echo \"# run ${runId} (job ${jobId})\"",
+            "set:logHdr=# run ${runId} (job ${jobId})",
+            "echo value(logHdr)",
             "echo '--- status ---'; aux4 jobs status param(jobId:id) param(jobsPath:path) 2>/dev/null",
             "echo '--- stderr ---'; aux4 jobs output param(jobId:id) param(jobsPath:path) --stream stderr 2>/dev/null",
             "echo '--- stdout ---'; aux4 jobs output param(jobId:id) param(jobsPath:path) --stream stdout 2>/dev/null"
@@ -628,8 +641,8 @@
         {
           "name": "prune",
           "execute": [
-            "when:${name}==all:aux4 repository read --db '${db}' --repository backups --select id | jq -r '.[].id' | xargs -n1 -I{} aux4 backup prune-one {} --db '${db}' param(retain)",
-            "when:${name}!=all:aux4 backup prune-one '${name}' --db '${db}' param(retain)"
+            "when:${name}==all:aux4 repository read --db value(db) --repository backups --select id | jq -r '.[].id' | xargs -n1 -I{} aux4 backup prune-one {} --db value(db) param(retain)",
+            "when:${name}!=all:aux4 backup prune-one value(name) --db value(db) param(retain)"
           ],
           "help": {
             "text": "Prune old local artifacts for a target, or 'all' for every target, keeping the last N successful backups",
@@ -656,10 +669,11 @@
           "name": "prune-one",
           "private": true,
           "execute": [
-            "set:targetRetain=!aux4 repository read --db ${db} --repository backups --id '${name}' | jq -r '.[0].retain // 7'",
+            "set:targetRetain=!aux4 repository read --db value(db) --repository backups --id value(name) | jq -r '.[0].retain // 7'",
             "set:keep=nvl(retain, targetRetain)",
-            "json:aux4 repository find --db ${db} --repository runs --expr \"target = '${name}' and type = 'backup' and status = 'success'\" --sort 'startedAt desc' --offset ${keep} --select id,path",
-            "each:rm -f '${item.path}'; aux4 repository delete --db '${db}' --repository runs --id '${item.id}'; echo 'Pruned ${item.id}'"
+            "set:pruneExpr=!printf \"target = '%s' and type = 'backup' and status = 'success'\" value(name)",
+            "json:aux4 repository find --db value(db) --repository runs --expr value(pruneExpr) --sort 'startedAt desc' --offset value(keep) --select id,path",
+            "each:rm -f '${item.path}'; aux4 repository delete --db value(db) --repository runs --id '${item.id}'; echo 'Pruned ${item.id}'"
           ],
           "help": {
             "text": "Prune old local artifacts for a single target (internal)",
@@ -685,7 +699,8 @@
         {
           "name": "schedule",
           "execute": [
-            "aux4 cron remove --port '${port}' --name 'backup-${name}' >/dev/null 2>&1; aux4 cron add --port '${port}' --name 'backup-${name}' --every '${every}' param(at) param(max) --run \"aux4 backup run ${name} --db path(db) --jobsPath path(jobsPath)\"",
+            "set:cronName=backup-${name}",
+            "aux4 cron remove param(port) --name value(cronName) >/dev/null 2>&1; aux4 cron add param(port) --name value(cronName) param(every) param(at) param(max) --run \"aux4 backup run ${name} --db path(db) --jobsPath path(jobsPath)\"",
             "log:Scheduled backup-${name} (every ${every}) on cron port ${port}"
           ],
           "help": {
@@ -731,7 +746,8 @@
         {
           "name": "unschedule",
           "execute": [
-            "aux4 cron remove --port '${port}' --name 'backup-${name}'",
+            "set:cronName=backup-${name}",
+            "aux4 cron remove param(port) --name value(cronName)",
             "log:Unscheduled backup-${name}"
           ],
           "help": {
@@ -783,8 +799,8 @@
         {
           "name": "status",
           "execute": [
-            "set:jobId=!aux4 repository read --db ${db} --repository runs --id '${run}' | jq -r '.[0].jobId // empty'",
-            "when:${jobId}==:exit:1:Error: run '${run}' has no job (not found or not started)",
+            "set:jobId=!aux4 repository read --db value(db) --repository runs --id value(run) | jq -r '.[0].jobId // empty'",
+            "when:${jobId}==:exit:1:Error: run ${run} has no job (not found or not started)",
             "aux4 jobs status param(jobId:id) param(jobsPath:path)"
           ],
           "help": {
@@ -811,8 +827,8 @@
         {
           "name": "tail",
           "execute": [
-            "set:jobId=!aux4 repository read --db ${db} --repository runs --id '${run}' | jq -r '.[0].jobId // empty'",
-            "when:${jobId}==:exit:1:Error: run '${run}' has no job (not found or not started)",
+            "set:jobId=!aux4 repository read --db value(db) --repository runs --id value(run) | jq -r '.[0].jobId // empty'",
+            "when:${jobId}==:exit:1:Error: run ${run} has no job (not found or not started)",
             "aux4 jobs tail param(jobId:id) param(jobsPath:path)"
           ],
           "help": {
@@ -839,9 +855,10 @@
         {
           "name": "logs",
           "execute": [
-            "set:jobId=!aux4 repository read --db ${db} --repository runs --id '${run}' | jq -r '.[0].jobId // empty'",
-            "when:${jobId}==:exit:1:Error: run '${run}' has no job (not found or not started)",
-            "echo \"# run ${run} (job ${jobId})\"",
+            "set:jobId=!aux4 repository read --db value(db) --repository runs --id value(run) | jq -r '.[0].jobId // empty'",
+            "when:${jobId}==:exit:1:Error: run ${run} has no job (not found or not started)",
+            "set:logHdr=# run ${run} (job ${jobId})",
+            "echo value(logHdr)",
             "echo '--- status ---'; aux4 jobs status param(jobId:id) param(jobsPath:path) 2>/dev/null",
             "echo '--- stderr ---'; aux4 jobs output param(jobId:id) param(jobsPath:path) --stream stderr 2>/dev/null",
             "echo '--- stdout ---'; aux4 jobs output param(jobId:id) param(jobsPath:path) --stream stdout 2>/dev/null"

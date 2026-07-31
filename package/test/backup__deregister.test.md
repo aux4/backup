@@ -64,7 +64,7 @@ aux4 backup deregister drop --db .local.db
 ```
 
 ```expect
-Deregistered backup target 'drop'
+Deregistered backup target drop
 ```
 
 ### should leave the other target registered
@@ -114,5 +114,5 @@ aux4 backup deregister nope --db .local.db
 ```
 
 ```error:partial
-Error: no backup target 'nope' registered
+Error: no backup target nope registered
 ```

@@ -145,5 +145,5 @@ aux4 backup jobs status ghost-run --db .local.db --jobsPath .jobs
 ```
 
 ```error:partial
-Error: run 'ghost-run' has no job
+Error: run ghost-run has no job
 ```

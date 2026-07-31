@@ -78,7 +78,7 @@ aux4 backup register mydb --command "sh fake-provider.sh" --config dev --dir ./a
 ```
 
 ```expect
-Registered backup target 'mydb' -> ./artifacts
+Registered backup target mydb -> ./artifacts
 ```
 
 ## targets
@@ -229,5 +229,5 @@ aux4 backup run ghost --db .local.db --jobsPath .jobs
 ```
 
 ```error:partial
-Error: no backup target 'ghost' registered
+Error: no backup target ghost registered
 ```

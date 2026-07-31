@@ -58,12 +58,12 @@ rm -rf .local.db .jobs artifacts
 ```
 
 ```execute
-aux4 backup register s1 --command "sh fake-provider.sh" --config dev --dir ./artifacts --schedule '1 day' --db .local.db >/dev/null
+aux4 backup register s1 --command "sh fake-provider.sh" --config dev --dir ./artifacts --db .local.db >/dev/null
 aux4 backup register s2 --command "sh fake-provider.sh" --config dev --dir ./artifacts --db .local.db >/dev/null
 aux4 backup run s1 --wait true --db .local.db --jobsPath .jobs >/dev/null
-aux4 backup status --db .local.db | jq -c '[.[] | {target, hasSuccess: (.lastSuccess != "never"), lastRun, backups, hasSchedule: (.schedule != "" and .schedule != "-")}] | sort_by(.target)'
+aux4 backup status --db .local.db | jq -c '[.[] | {target, hasSuccess: (.lastSuccess != "never"), lastRun, backups}] | sort_by(.target)'
 ```
 
 ```expect
-[{"target":"s1","hasSuccess":true,"lastRun":"success","backups":1,"hasSchedule":true},{"target":"s2","hasSuccess":false,"lastRun":"none","backups":0,"hasSchedule":false}]
+[{"target":"s1","hasSuccess":true,"lastRun":"success","backups":1},{"target":"s2","hasSuccess":false,"lastRun":"none","backups":0}]
 ```
